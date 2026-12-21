@@ -4,6 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.providers.cpsc import CPSCRecallSource
+from app.providers.errors import ProviderUnavailable
 
 
 @pytest.fixture
@@ -12,11 +14,10 @@ def client(tmp_path):
         yield client
 
 
-def imported(client):
+def imported(client, rows=b"REAL-1,2024-06-12,Store,Portable Power Bank,NEWDERY,ZHX-PB22\n"):
     response = client.post("/api/uploads/purchases", files={"file": (
         "purchase.csv",
-        (b"order_id,purchased_at,merchant,product_name,brand,model_number\n"
-        b"REAL-1,2024-06-12,Store,Portable Power Bank,NEWDERY,ZHX-PB22\n"),
+        b"order_id,purchased_at,merchant,product_name,brand,model_number\n" + rows,
         "text/csv",
     )})
     assert response.status_code == 200
@@ -33,6 +34,38 @@ def test_public_live_run_does_not_fall_back_when_provider_disabled(client):
     assert result["status"] == "failed"
     assert result["opportunities"] == []
     assert "replay" not in str(result["provider_modes"])
+    assert [check["status"] for check in result["recall_checks"]] == ["source_unavailable"]
+
+
+def test_batch_retains_completed_lookup_before_source_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("CPSC_LIVE_ENABLED", "true")
+    searched = []
+
+    async def search(self, product):
+        searched.append(product.product_name)
+        if len(searched) == 2:
+            raise ProviderUnavailable("Controlled failure")
+        return []
+
+    monkeypatch.setattr(CPSCRecallSource, "search", search)
+    with TestClient(create_app(f"sqlite:///{tmp_path}/coverage.db")) as client:
+        purchases = imported(client, b"".join(
+            f"ORDER-{index},2024-06-12,Store,Product {index},Brand {index},TEST-123\n".encode()
+            for index in range(3)
+        ))
+        admitted = client.post("/api/runs", json={
+            "purchase_ids": purchases, "mode": "live", "allow_recorded_fallback": False,
+            "idempotency_key": "partial-recall-coverage",
+        })
+        assert admitted.status_code == 200
+        assert admitted.json()["recall_checks"] is None
+        result = client.get(f"/api/runs/{admitted.json()['run_id']}").json()
+    assert len(searched) == 2
+    assert result["status"] == "partial"
+    statuses = {check["product_name"]: check["status"] for check in result["recall_checks"]}
+    assert statuses.pop(searched[0]) == "compared"
+    assert statuses.pop(searched[1]) == "source_unavailable"
+    assert list(statuses.values()) == ["not_completed"]
 
 
 def test_public_live_run_rejects_synthetic_purchases(client):

@@ -20,6 +20,7 @@ import { DiwaliAgentTimeline } from "@/components/diwali-agent-timeline";
 import { AgentWorkbench } from "@/components/agent-workbench";
 import { DeletePurchase } from "@/components/delete-purchase";
 import { IdentifierReview } from "@/components/identifier-review";
+import { PurchaseRecallChecks } from "@/components/purchase-recall-checks";
 
 export function Opportunities({ items, emptyMessage = "Run a check to see source-backed opportunities." }: { items: Opportunity[]; emptyMessage?: string }) {
   items = items.filter(item => !item.demo && !item.simulated && item.mode === "live");
@@ -147,7 +148,7 @@ export function RunResults({ id }: { id: string }) {
             {(run.job?.recoveries ?? 0) > 0 && (
               <p className="notice">Queued work recovered after restart.</p>
             )}
-            {Object.keys(run.summary).length > 0 && (
+            {!run.recall_checks?.length && Object.keys(run.summary).length > 0 && (
               <div className="stats">
                 {[
                   ["Products scanned", "products_scanned"],
@@ -163,6 +164,9 @@ export function RunResults({ id }: { id: string }) {
               </div>
             )}
           </section>
+          {!!run.recall_checks?.length && (
+            <PurchaseRecallChecks checks={run.recall_checks} checkedAt={run.completed_at ?? run.created_at} />
+          )}
           <DiwaliAgentTimeline run={run} messages={messages} error={timelineError} />
           <Opportunities items={items ?? []} emptyMessage={
             run.status === "failed" ? "This check didn’t produce results."

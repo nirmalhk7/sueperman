@@ -179,6 +179,24 @@ class PacketResponse(EntityResponse):
     mode: Literal["replay", "live"]
 
 
+class RecallComparison(BaseModel):
+    opportunity_id: str
+    notice: str
+    status: str
+
+
+class PurchaseRecallCheck(BaseModel):
+    product_id: str
+    product_name: str
+    model_number: str | None
+    purchased_at: date | None
+    merchant: str | None
+    order_reference_redacted: str | None
+    search_term: str
+    status: Literal["not_completed", "source_unavailable", "limited", "compared"] = "not_completed"
+    comparisons: list[RecallComparison] = Field(default_factory=list)
+
+
 class RunResponse(EntityResponse):
     job: dict[str, str | int] | None = None
     run_id: str
@@ -189,6 +207,7 @@ class RunResponse(EntityResponse):
     warnings: list[str]
     opportunities: list[str]
     events_url: str
+    recall_checks: list[PurchaseRecallCheck] | None = None
 
 
 class AuditResponse(EntityResponse):

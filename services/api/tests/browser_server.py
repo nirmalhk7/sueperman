@@ -15,6 +15,18 @@ OriginalClient = httpx.AsyncClient
 def response(request):
     host, path = request.url.host, request.url.path
     if host == "www.saferproducts.gov":
+        query = request.url.params.get("ProductName")
+        if query == "Coverage Empty":
+            return httpx.Response(200, json=[])
+        if query == "Coverage Unavailable":
+            return httpx.Response(503)
+        if query == "Coverage Limited":
+            sample = ROWS[0]
+            return httpx.Response(200, json=[
+                sample | {"RecallID": 9000 + index, "RecallNumber": str(99000 + index),
+                          "Title": f"Synthetic comparison {index}"}
+                for index in range(11)
+            ])
         return httpx.Response(200, json=ROWS)
     if host == "api.agent37.com" and request.method == "POST" and path == "/v1/instances":
         return httpx.Response(201, json={"id": "owned-test", "status": "running"})
