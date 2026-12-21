@@ -17,14 +17,19 @@ def register(app, factory, get):
     @app.get("/api/opportunities", response_model=list[OpportunityResponse])
     def opportunities(run_id: str | None = None):
         with factory() as s:
-            query = select(Opportunity)
+            query = select(Opportunity, Product.id, Product.model_number).outerjoin(
+                Product, Product.id == Opportunity.product_id
+            )
             if run_id:
                 run = get(s, AgentRun, run_id)
                 query = query.where(Opportunity.id.in_(run.payload.get("opportunities", [])))
-            return [
-                view(o) | {"purchase_model": get(s, Product, o.product_id).model_number}
-                for o in s.scalars(query)
-            ]
+            items = []
+            for opportunity, product_id, model_number in s.execute(query):
+                if product_id is None:
+                    # Retain the existing missing-resource response for a dangling reference.
+                    model_number = get(s, Product, opportunity.product_id).model_number
+                items.append(view(opportunity) | {"purchase_model": model_number})
+            return items
 
     @app.get("/api/opportunities/{identifier}", response_model=DetailResponse)
     def opportunity_detail(identifier: str):
