@@ -34,8 +34,12 @@ from app.schemas import ProductInput, PurchaseRecallCheck, RecallComparison, Set
 from app.telemetry import record_failure
 
 
-def event(session, run, stage, outcome="ok", refs=None, provider="rules", entity_id=None, duration_ms=None):
+def event(
+    session, run, stage, outcome="ok", refs=None, provider="rules", entity_id=None,
+    duration_ms=None, *, recall_check_checkpoint=None,
+):
     seq = len(session.scalars(select(AuditEvent).where(AuditEvent.run_id == run.id)).all()) + 1
+    checkpoint = {"recall_check_checkpoint": recall_check_checkpoint} if recall_check_checkpoint else {}
     session.add(
         AuditEvent(
             run_id=run.id,
@@ -52,6 +56,7 @@ def event(session, run, stage, outcome="ok", refs=None, provider="rules", entity
                 "source_refs": refs or [],
                 "entity_id": entity_id,
                 "redacted_details": {},
+                **checkpoint,
             },
         )
     )
@@ -435,9 +440,10 @@ async def execute(factory, run_id, settings):
                             "CPSC returned more than 10 notices for a search. The check reviews up to 10."
                         )
                     compared_status = "limited" if truncated else "compared"
+                    checkpoint = None
                     if checks is not None and not records:
                         checks[index] = checks[index] | {"status": compared_status}
-                        run.payload = run.payload | {"recall_checks": list(checks)}
+                        checkpoint = {"product_id": entity.id, "status": compared_status}
                     event(
                         session,
                         run,
@@ -446,6 +452,7 @@ async def execute(factory, run_id, settings):
                         provider=source.provider_name,
                         entity_id=entity.id,
                         duration_ms=round((monotonic() - started) * 1000),
+                        recall_check_checkpoint=checkpoint,
                     )
                     comparisons: list[RecallComparison] = []
                     candidates = records[:10]
@@ -515,17 +522,18 @@ async def execute(factory, run_id, settings):
                                 warnings.append("Bright Data unavailable — official CPSC facts retained")
                         opp = persist_recall(session, entity, product, recall, result, decision, research)
                         ids.append(opp.id)
+                        checkpoint = None
                         if checks is not None:
                             comparisons.append(RecallComparison(
                                 opportunity_id=opp.id, notice=recall.reference, status=opp.payload["status"],
                             ))
                             if notice_index == len(candidates):
-                                checks[index] = checks[index] | {
+                                checkpoint = {
+                                    "product_id": entity.id,
                                     "status": compared_status,
                                     "comparisons": [comparison.model_dump(mode="json") for comparison in comparisons],
                                 }
-                                # The audit commit also checkpoints the completed comparison.
-                                run.payload = run.payload | {"recall_checks": list(checks)}
+                                checks[index] = checks[index] | checkpoint
                         event(
                             session,
                             run,
@@ -534,6 +542,7 @@ async def execute(factory, run_id, settings):
                             provider=decision.mode,
                             entity_id=opp.id,
                             refs=[recall.official_url],
+                            recall_check_checkpoint=checkpoint,
                         )
                         if opp.payload["status"] == "verified_match":
                             event(
