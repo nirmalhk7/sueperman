@@ -9,11 +9,13 @@ export function CaseHistoryPanel({ id, currentRevision }: { id: string; currentR
 
   useEffect(() => {
     const request = new AbortController();
+    setHistory(null);
+    setError(false);
     void api<CaseHistory>(`/collaborations/${id}/history`, { signal: request.signal })
-      .then(setHistory)
+      .then(data => { if (!request.signal.aborted) setHistory(data); })
       .catch(() => { if (!request.signal.aborted) setError(true); });
     return () => request.abort();
-  }, [id]);
+  }, [id, currentRevision]);
 
   if (error) return <p role="alert">Couldn’t load case history. Close and reopen this section to try again.</p>;
   if (!history) return <p role="status">Loading case history…</p>;
