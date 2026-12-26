@@ -73,14 +73,14 @@ async def test_async_transport_consumes_outcome_and_commits_no_session_across_aw
         assert all(i.payload["received"] and i.payload["consumed"] for i in invocations)
 
 
-async def test_async_timeout_is_one_attempt_without_local_fallback(tmp_path):
+async def test_async_timeout_is_one_attempt_without_local_fallback(tmp_path, monkeypatch):
     import asyncio
 
     from sqlalchemy import select
     from test_persistence import setup
 
     from app.config import Settings
-    from app.diwali.coordinator import execute
+    from app.diwali import coordinator
     from app.models import AgentRun, ClaimPacket
 
     _module, factory, _product_id, run_id, _product, _recall = setup(tmp_path)
@@ -96,7 +96,10 @@ async def test_async_timeout_is_one_attempt_without_local_fallback(tmp_path):
             await asyncio.sleep(10)
 
     transport = OfflineTimeout()
-    await execute(factory, run_id, Settings(_env_file=None, diwali_remote_task_seconds=0.01), transport=transport)
+    # Keep synchronous fixture setup out of the dispatch budget; the actual
+    # asyncio timeout still interrupts the exchange after it starts.
+    monkeypatch.setattr(coordinator, "monotonic", lambda: 100.0)
+    await coordinator.execute(factory, run_id, Settings(_env_file=None, diwali_remote_task_seconds=0.01), transport=transport)
     assert transport.attempts == 1
     with factory() as session:
         run = session.get(AgentRun, run_id)

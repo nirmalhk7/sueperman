@@ -36,7 +36,7 @@ def browser_env(tmp_path_factory):
             shutil.copy2(path, web / path.name)
     (web / "node_modules").symlink_to(source / "node_modules", target_is_directory=True)
     api_port, web_port = free_port(), free_port()
-    env = {key: value for key, value in os.environ.items() if key in {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"}} | {"DATABASE_URL": f"sqlite:///{folder}/browser.db", "DIWALI_ENABLED": "true",
+    env = {key: value for key, value in os.environ.items() if key in {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "PLAYWRIGHT_BROWSERS_PATH"}} | {"DATABASE_URL": f"sqlite:///{folder}/browser.db", "DIWALI_ENABLED": "true",
         "SENTRY_DSN": "", "SENTRY_AUTH_TOKEN": "", "NEXT_PUBLIC_SENTRY_DSN": "",
         "PYTHONPATH": str(ROOT / "services/api"), "API_URL": f"http://127.0.0.1:{api_port}",
         "NEXT_PUBLIC_API_BASE_URL": f"http://127.0.0.1:{api_port}",
