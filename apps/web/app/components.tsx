@@ -5,16 +5,14 @@ import { useRouter } from "next/navigation";
 import {
   api,
   ApiError,
-  isRetryableReadError,
   post,
-  type Audit,
-  type DiwaliMessage,
   type Health,
   type Imported,
   type Opportunity,
   type Product,
   type Run,
 } from "@/lib/api";
+import { useRunPoll } from "@/lib/use-run-poll";
 import { TeamStart } from "./collaborations/team";
 import { opportunityLabel, readableLabel, sourceLabel } from "@/lib/labels";
 import { DiwaliAgentTimeline } from "@/components/diwali-agent-timeline";
@@ -61,65 +59,7 @@ export function Opportunities({ items, emptyMessage = "Run a check to see source
 }
 
 export function RunResults({ id }: { id: string }) {
-  const [run, setRun] = useState<Run | null>(null);
-  const [events, setEvents] = useState<Audit[]>([]);
-  const [items, setItems] = useState<Opportunity[] | null>(null);
-  const [error, setError] = useState("");
-  const [messages, setMessages] = useState<DiwaliMessage[]>([]);
-  const [timelineError, setTimelineError] = useState("");
-  useEffect(() => {
-    let active = true;
-    let runLoaded = false;
-    let initialFailures = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    const started = Date.now();
-    async function poll() {
-      try {
-        const [r, e] = await Promise.all([
-          api<Run>(`/runs/${id}`),
-          api<Audit[]>(`/runs/${id}/events`),
-        ]);
-        if (!active) return;
-        runLoaded = true;
-        setRun(r);
-        setEvents(e);
-        if (r.collaboration_mode && r.collaboration_mode !== "deterministic") {
-          try {
-            const page = await api<{ items: DiwaliMessage[] }>(`/runs/${id}/agent-messages`);
-            if (active) { setMessages(page.items); setTimelineError(""); }
-          } catch (err) {
-            if (active) setTimelineError((err as Error).message);
-          }
-        }
-        if (!active) return;
-        const completed = ["completed", "partial", "failed"].includes(r.status);
-        if (completed) {
-          const o = await api<Opportunity[]>(`/opportunities?run_id=${id}`);
-          if (active) setItems(o);
-        }
-        if (active) {
-          setError("");
-          if (!completed) {
-            if (Date.now() - started < 95000) timer = setTimeout(poll, 800);
-            else setError("Run exceeded expected time. Refresh to inspect partial results.");
-          }
-        }
-      } catch (err) {
-        if (active) {
-          setError((err as Error).message);
-          if (!runLoaded) initialFailures += 1;
-          if ((runLoaded || initialFailures < 3) && isRetryableReadError(err) && Date.now() - started < 95000) {
-            timer = setTimeout(poll, 800);
-          }
-        }
-      }
-    }
-    void poll();
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [id]);
+  const { run, events, items, error, messages, timelineError } = useRunPoll(id);
   if (run && (run.demo || (run.mode && run.mode !== "live") || run.source_mode === "recorded" || run.source_mode === "fixture" || Object.values(run.provider_modes).some(mode => /replay|recorded|fixture|simulated/.test(mode)))) {
     return <section className="panel"><h2>Investigation unavailable</h2><p>Start a new check from your imported purchases.</p><Link href="/">My purchases</Link></section>;
   }

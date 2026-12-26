@@ -1,8 +1,9 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { API, api, isRetryableReadError, post, type Collaboration, type TeamDraft, type TeamEvent } from "@/lib/api";
+import { API, api, post, type Collaboration, type TeamDraft } from "@/lib/api";
+import { useTeamPoll } from "@/lib/use-team-poll";
 import { CaseHistoryPanel } from "@/components/case-history";
 import { RemedyDraft } from "@/components/remedy-draft";
 import { caseStatusLabel, opportunityLabel, readableLabel } from "@/lib/labels";
@@ -38,48 +39,14 @@ const sponsorTools = [
 
 export function TeamBoard({ id }: { id: string }) {
   const router = useRouter();
-  const [run, setRun] = useState<Collaboration | null>(null);
-  const [events, setEvents] = useState<TeamEvent[]>([]);
+  const { run, setRun, events, pollError } = useTeamPoll(id);
   const [draft, setDraft] = useState<TeamDraft | null>(null);
   const [answer, setAnswer] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [pollError, setPollError] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
-  useEffect(() => {
-    let mounted = true;
-    let runLoaded = false;
-    let initialFailures = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    const started = Date.now();
-    async function poll() {
-      try {
-        const [data, timeline] = await Promise.all([
-          api<Collaboration>(`/collaborations/${id}`), api<TeamEvent[]>(`/collaborations/${id}/events`),
-        ]);
-        if (!mounted) return;
-        runLoaded = true;
-        setRun(data); setEvents(timeline);
-        setPollError("");
-        if (active.includes(data.status)) {
-          if (Date.now() - started < 95000) timer = setTimeout(poll, 800);
-          else setPollError("Run exceeded expected time. Refresh for partial results.");
-        }
-      } catch (err) {
-        if (mounted) {
-          setPollError((err as Error).message);
-          if (!runLoaded) initialFailures += 1;
-          if ((runLoaded || initialFailures < 3) && isRetryableReadError(err) && Date.now() - started < 95000) {
-            timer = setTimeout(poll, 800);
-          }
-        }
-      }
-    }
-    void poll();
-    return () => { mounted = false; clearTimeout(timer); };
-  }, [id]);
 
   async function act(operation: () => Promise<void>) {
     setBusy(true); setError("");
