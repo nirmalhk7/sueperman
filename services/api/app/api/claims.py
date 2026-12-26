@@ -78,6 +78,8 @@ def register(app, factory, get, settings=None):
                 or packet.payload["status"] == "needs_evidence"
             ):
                 raise HTTPException(409, "Current official evidence requires a new review")
+            if packet.payload["status"] in {"approved_local", "exported"}:
+                return view(packet)
             packet.payload = packet.payload | {
                 "status": "approved_local",
                 "approved_at": now(),
