@@ -95,20 +95,22 @@ export function RunResults({ id }: { id: string }) {
         const completed = ["completed", "partial", "failed"].includes(r.status);
         if (completed) {
           const o = await api<Opportunity[]>(`/opportunities?run_id=${id}`);
-          if (!active) return;
-          setItems(o);
+          if (active) setItems(o);
         }
-        setError("");
-        if (!completed) {
-          if (Date.now() - started < 95000) timer = setTimeout(poll, 800);
-          else setError("Run exceeded expected time. Refresh to inspect partial results.");
+        if (active) {
+          setError("");
+          if (!completed) {
+            if (Date.now() - started < 95000) timer = setTimeout(poll, 800);
+            else setError("Run exceeded expected time. Refresh to inspect partial results.");
+          }
         }
       } catch (err) {
-        if (!active) return;
-        setError((err as Error).message);
-        if (!runLoaded) initialFailures += 1;
-        if ((runLoaded || initialFailures < 3) && isRetryableReadError(err) && Date.now() - started < 95000) {
-          timer = setTimeout(poll, 800);
+        if (active) {
+          setError((err as Error).message);
+          if (!runLoaded) initialFailures += 1;
+          if ((runLoaded || initialFailures < 3) && isRetryableReadError(err) && Date.now() - started < 95000) {
+            timer = setTimeout(poll, 800);
+          }
         }
       }
     }

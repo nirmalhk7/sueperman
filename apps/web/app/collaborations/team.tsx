@@ -68,11 +68,12 @@ export function TeamBoard({ id }: { id: string }) {
           else setPollError("Run exceeded expected time. Refresh for partial results.");
         }
       } catch (err) {
-        if (!mounted) return;
-        setPollError((err as Error).message);
-        if (!runLoaded) initialFailures += 1;
-        if ((runLoaded || initialFailures < 3) && isRetryableReadError(err) && Date.now() - started < 95000) {
-          timer = setTimeout(poll, 800);
+        if (mounted) {
+          setPollError((err as Error).message);
+          if (!runLoaded) initialFailures += 1;
+          if ((runLoaded || initialFailures < 3) && isRetryableReadError(err) && Date.now() - started < 95000) {
+            timer = setTimeout(poll, 800);
+          }
         }
       }
     }
