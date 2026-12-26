@@ -35,6 +35,33 @@ def stale_message(opportunity):
     return "Purchase corrected; recheck and review a new draft"
 
 
+def approve_packet(identifier, factory, get, p1_guard, settings):
+    with factory() as s:
+        s.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        packet = get(s, ClaimPacket, identifier)
+        if invalidate_stale(s, identifier):
+            s.commit()
+            raise HTTPException(409, "Current purchase or evidence requires a new review")
+        opportunity = get(s, Opportunity, packet.opportunity_id)
+        p1_guard(s, packet)
+        if (
+            not draft_allowed(opportunity)
+            or packet.payload["status"] == "needs_evidence"
+        ):
+            raise HTTPException(409, "Current official evidence requires a new review")
+        if packet.payload["status"] in {"approved_local", "exported"}:
+            return view(packet)
+        packet.payload = packet.payload | {
+            "status": "approved_local",
+            "approved_at": now(),
+            "reviewed_at": now(),
+        }
+        if settings and settings.p1_enabled and opportunity.kind == "recall":
+            packet.payload = packet.payload | {"p1_approval_binding": obligations.approval_binding(s, packet)}
+        s.commit()
+        return view(packet)
+
+
 def register(app, factory, get, settings=None):
     def p1_guard(session, packet):
         opportunity = get(session, Opportunity, packet.opportunity_id)
@@ -65,30 +92,7 @@ def register(app, factory, get, settings=None):
 
     @app.post("/api/claim-packets/{identifier}/approve-local", response_model=PacketResponse)
     def approve(identifier: str, body: Approval):
-        with factory() as s:
-            s.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            packet = get(s, ClaimPacket, identifier)
-            if invalidate_stale(s, identifier):
-                s.commit()
-                raise HTTPException(409, "Current purchase or evidence requires a new review")
-            opportunity = get(s, Opportunity, packet.opportunity_id)
-            p1_guard(s, packet)
-            if (
-                not draft_allowed(opportunity)
-                or packet.payload["status"] == "needs_evidence"
-            ):
-                raise HTTPException(409, "Current official evidence requires a new review")
-            if packet.payload["status"] in {"approved_local", "exported"}:
-                return view(packet)
-            packet.payload = packet.payload | {
-                "status": "approved_local",
-                "approved_at": now(),
-                "reviewed_at": now(),
-            }
-            if settings and settings.p1_enabled and opportunity.kind == "recall":
-                packet.payload = packet.payload | {"p1_approval_binding": obligations.approval_binding(s, packet)}
-            s.commit()
-            return view(packet)
+        return approve_packet(identifier, factory, get, p1_guard, settings)
 
     @app.post("/api/claim-packets/{identifier}/export")
     def export(identifier: str):
