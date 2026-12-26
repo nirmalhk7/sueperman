@@ -30,12 +30,16 @@ from app.providers.errors import ProviderUnavailable
 from app.providers.openai import OpenAIDecisionRouter
 from app.providers.settlement import VerifiedSettlementSource
 from app.providers.systemone import RulesRouter
-from app.schemas import ProductInput, SettlementRecord
+from app.schemas import ProductInput, PurchaseRecallCheck, RecallComparison, SettlementRecord
 from app.telemetry import record_failure
 
 
-def event(session, run, stage, outcome="ok", refs=None, provider="rules", entity_id=None, duration_ms=None):
+def event(
+    session, run, stage, outcome="ok", refs=None, provider="rules", entity_id=None,
+    duration_ms=None, *, recall_check_checkpoint=None,
+):
     seq = len(session.scalars(select(AuditEvent).where(AuditEvent.run_id == run.id)).all()) + 1
+    checkpoint = {"recall_check_checkpoint": recall_check_checkpoint} if recall_check_checkpoint else {}
     session.add(
         AuditEvent(
             run_id=run.id,
@@ -52,6 +56,7 @@ def event(session, run, stage, outcome="ok", refs=None, provider="rules", entity
                 "source_refs": refs or [],
                 "entity_id": entity_id,
                 "redacted_details": {},
+                **checkpoint,
             },
         )
     )
@@ -367,13 +372,29 @@ async def execute(factory, run_id, settings):
             return
         run.status = "running"
         session.commit()
-        event(session, run, Stage.RECEIVED)
         ids, warnings = [], []
         modes = {"receipt": "csv", "recall": "replay", "research": "disabled", "decision": "rules"}
         products = session.scalars(
             select(Product).where(Product.purchase_id.in_(run.payload["purchase_ids"]), Product.payload["superseded"].as_boolean().is_not(True))
         ).all()
         live = run.payload["mode"] == "live"
+        checks = None
+        if live and not run.payload.get("allow_recorded_fallback", True):
+            checks = []
+            for entity in products:
+                facts = entity.payload["product"]
+                checks.append(PurchaseRecallCheck(
+                    product_id=entity.id,
+                    product_name=facts["product_name"],
+                    model_number=facts.get("model_number"),
+                    purchased_at=facts.get("date_purchased"),
+                    merchant=facts.get("merchant"),
+                    order_reference_redacted=facts.get("order_reference_redacted"),
+                    search_term=facts.get("brand") or facts["product_name"],
+                    status="not_completed" if settings.cpsc_live_enabled else "source_unavailable",
+                ).model_dump(mode="json"))
+            run.payload = run.payload | {"recall_checks": list(checks)}
+        event(session, run, Stage.RECEIVED)
         recorded_allowed = settings.demo_mode and run.payload.get("allow_recorded_fallback", True)
         if live and not recorded_allowed:
             modes["recall"] = "unavailable"
@@ -399,22 +420,30 @@ async def execute(factory, run_id, settings):
                         modes["recall"] = "replay_fallback"
                     else:
                         raise ProviderUnavailable("Live recall provider disabled")
-                for entity in products:
+                for index, entity in enumerate(products):
                     product = ProductInput(**entity.payload["product"])
                     started = monotonic()
                     try:
                         records = await source.search(product)
                     except ProviderUnavailable:
                         if not recorded_allowed:
+                            if checks is not None:
+                                checks[index] = checks[index] | {"status": "source_unavailable"}
                             raise
                         source = FixtureRecallSource()
                         modes["recall"] = "replay_fallback"
                         warnings.append("LIVE PROVIDER UNAVAILABLE — DEMO DATA")
                         records = await source.search(product)
-                    if getattr(source, "truncated", False):
+                    truncated = getattr(source, "truncated", False)
+                    if truncated:
                         warnings.append(
-                            "CPSC candidate search truncated to 10 records; refine product identifiers"
+                            "CPSC returned more than 10 notices for a search. The check reviews up to 10."
                         )
+                    compared_status = "limited" if truncated else "compared"
+                    checkpoint = None
+                    if checks is not None and not records:
+                        checks[index] = checks[index] | {"status": compared_status}
+                        checkpoint = {"product_id": entity.id, "status": compared_status}
                     event(
                         session,
                         run,
@@ -423,8 +452,11 @@ async def execute(factory, run_id, settings):
                         provider=source.provider_name,
                         entity_id=entity.id,
                         duration_ms=round((monotonic() - started) * 1000),
+                        recall_check_checkpoint=checkpoint,
                     )
-                    for recall in records[:10]:
+                    comparisons: list[RecallComparison] = []
+                    candidates = records[:10]
+                    for notice_index, recall in enumerate(candidates, start=1):
                         result = match_recall(product, recall)
                         event(
                             session,
@@ -490,6 +522,18 @@ async def execute(factory, run_id, settings):
                                 warnings.append("Bright Data unavailable — official CPSC facts retained")
                         opp = persist_recall(session, entity, product, recall, result, decision, research)
                         ids.append(opp.id)
+                        checkpoint = None
+                        if checks is not None:
+                            comparisons.append(RecallComparison(
+                                opportunity_id=opp.id, notice=recall.reference, status=opp.payload["status"],
+                            ))
+                            if notice_index == len(candidates):
+                                checkpoint = {
+                                    "product_id": entity.id,
+                                    "status": compared_status,
+                                    "comparisons": [comparison.model_dump(mode="json") for comparison in comparisons],
+                                }
+                                checks[index] = checks[index] | checkpoint
                         event(
                             session,
                             run,
@@ -498,6 +542,7 @@ async def execute(factory, run_id, settings):
                             provider=decision.mode,
                             entity_id=opp.id,
                             refs=[recall.official_url],
+                            recall_check_checkpoint=checkpoint,
                         )
                         if opp.payload["status"] == "verified_match":
                             event(
@@ -558,7 +603,10 @@ async def execute(factory, run_id, settings):
                 session.scalars(select(ClaimPacket).where(ClaimPacket.opportunity_id.in_(valid_ids))).all()
             ),
         }
-        run.status = "partial" if warnings and ids else "failed" if warnings else "completed"
+        recall_progress = checks is not None and any(
+            check["status"] in {"compared", "limited"} for check in checks
+        )
+        run.status = "partial" if warnings and (ids or recall_progress) else "failed" if warnings else "completed"
         run.payload = run.payload | {
             "summary": summary,
             "warnings": list(dict.fromkeys(warnings)),
@@ -566,6 +614,8 @@ async def execute(factory, run_id, settings):
             "opportunities": ids,
             "completed_at": now(),
         }
+        if checks is not None:
+            run.payload = run.payload | {"recall_checks": list(checks)}
         session.commit()
         event(session, run, Stage.COMPLETED, outcome=run.status)
         if warnings:
@@ -573,4 +623,7 @@ async def execute(factory, run_id, settings):
 
 
 def run_view(run):
-    return view(run) | {"job": jobs.public_job(run), "run_id": run.id, "status": run.status, "events_url": f"/api/runs/{run.id}/events"}
+    result = view(run) | {"job": jobs.public_job(run), "run_id": run.id, "status": run.status, "events_url": f"/api/runs/{run.id}/events"}
+    if run.status in {"queued", "running"}:
+        result.pop("recall_checks", None)
+    return result

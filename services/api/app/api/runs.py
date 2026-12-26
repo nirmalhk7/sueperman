@@ -99,9 +99,11 @@ def register(app, factory, settings, get):
     def events(identifier: str):
         with factory() as s:
             get(s, AgentRun, identifier)
-            return [
-                view(e)
-                for e in s.scalars(
+            entries = [
+                view(e) for e in s.scalars(
                     select(AuditEvent).where(AuditEvent.run_id == identifier).order_by(AuditEvent.seq)
                 )
             ]
+            for entry in entries:
+                entry.pop("recall_check_checkpoint", None)
+            return entries

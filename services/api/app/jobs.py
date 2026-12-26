@@ -20,7 +20,7 @@ from dotenv import dotenv_values
 from sqlalchemy import inspect, select
 
 from app.config import ROOT
-from app.models import AgentRun, CollaborationRun
+from app.models import AgentRun, AuditEvent, CollaborationRun
 
 MODELS = (AgentRun, CollaborationRun)
 ACTIVE = {"queued", "running", "investigating", "challenging", "building"}
@@ -96,8 +96,20 @@ def public_job(run):
 def interrupt(session, run, reason, state="interrupted"):
     job = run.payload.get("job", {})
     run.status = "partial"
-    run.payload = run.payload | {"warnings": [*run.payload.get("warnings", []), reason],
+    payload = run.payload | {"warnings": [*run.payload.get("warnings", []), reason],
         "job": job | {"state": state, "finished_at": datetime.now(UTC).isoformat()}}
+    if isinstance(run, AgentRun) and (checks := payload.get("recall_checks")):
+        # The worker saves purchase facts once, then journals completed lookups with their audit commits.
+        checkpoint = AuditEvent.payload["recall_check_checkpoint"]
+        completed = {
+            item["product_id"]: item
+            for item in session.scalars(
+                select(checkpoint).where(AuditEvent.run_id == run.id, checkpoint["product_id"].as_string().is_not(None))
+                .order_by(AuditEvent.seq)
+            )
+        }
+        payload["recall_checks"] = [check | completed.get(check["product_id"], {}) for check in checks]
+    run.payload = payload
     if isinstance(run, AgentRun) and run.payload.get("collaboration_mode") in {"local", "band"}:
         from app.diwali.persistence import CaseRow, TaskRow
         if not inspect(session.connection()).has_table(CaseRow.__tablename__):

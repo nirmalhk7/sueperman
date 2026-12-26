@@ -18,14 +18,20 @@ test("imported purchases produce evidence-backed recall, safe export and visible
     timeout: 15000,
   });
   await expect(page.getByTestId("opportunity-card")).toHaveCount(3);
+  const checks = page.getByRole("region", { name: "Recall check by purchase" });
+  await expect(checks).toContainText("3 of 3 purchase lookups completed without truncation.");
+  await expect(checks.getByRole("listitem").filter({ hasText: "Model used · ZHX-PB22" }))
+    .toContainText("Recall matched");
+  await expect(checks.getByRole("listitem").filter({ hasText: "Model used · ZHX-PB23" }))
+    .toContainText("Excluded from this notice");
+  await expect(checks.getByRole("listitem").filter({ hasText: "Model used · Not supplied" }))
+    .toContainText("Review needed");
   await page.screenshot({
     path: testInfo.outputPath("dashboard.png"),
     fullPage: true,
   });
-  const exact = page
-    .getByTestId("opportunity-card")
-    .filter({ hasText: "Recall matched" });
-  await exact.getByRole("link", { name: "Review details" }).click();
+  await checks.getByRole("listitem").filter({ hasText: "Model used · ZHX-PB22" })
+    .getByRole("link", { name: "Current evidence for 26-792" }).click();
   await expect(
     page.getByRole("heading", { name: "Recall matched — review details" }),
   ).toBeVisible();
@@ -96,6 +102,46 @@ test("imported purchases produce evidence-backed recall, safe export and visible
     page.getByText("Missing model number", { exact: true }),
   ).toBeVisible();
 
+});
+
+test("CSV batches distinguish empty, limited and unavailable CPSC lookups", async ({ page }) => {
+  const merchant = `Coverage test ${crypto.randomUUID()}`;
+  await page.route("**/api/products", async route => {
+    const response = await route.fetch();
+    const products = await response.json();
+    await route.fulfill({ json: products.filter((product: { product: { merchant: string } }) => product.product.merchant === merchant) });
+  });
+  async function upload(brands: string[]) {
+    await page.getByLabel("Upload purchases or receipt").setInputFiles({
+      name: "coverage.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from([
+        "order_id,purchased_at,merchant,product_name,brand,model_number",
+        ...brands.map(brand => `${crypto.randomUUID()},2024-06-12,${merchant},${brand} device,${brand},TEST-123`),
+      ].join("\n")),
+    });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await upload(["Coverage Empty", "Coverage Limited"]);
+  await expect(page.getByTestId("purchase-row")).toHaveCount(2);
+  await page.getByRole("button", { name: "Check my purchases" }).click();
+  const checks = page.getByRole("region", { name: "Recall check by purchase" });
+  await expect(checks).toContainText("1 of 2 purchase lookups completed without truncation.");
+  await expect(checks.getByText("Search returned no notices", { exact: true })).toBeVisible();
+  await expect(checks.getByText("Search limited to the first 10 notices", { exact: true })).toBeVisible();
+  await expect(checks.getByRole("link", { name: /Current evidence for/ })).toHaveCount(10);
+  expect(await checks.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.reload();
+  await expect(checks.getByText("Search returned no notices", { exact: true })).toBeVisible();
+
+  await page.goto("/");
+  await upload(["Coverage Unavailable"]);
+  await expect(page.getByTestId("purchase-row")).toHaveCount(3);
+  await page.getByRole("button", { name: "Check my purchases" }).click();
+  await expect(checks.getByText("CPSC source unavailable", { exact: true })).toBeVisible();
+  await expect(checks.locator(".recall-check-row").filter({ hasText: "Coverage Unavailable device" }))
+    .not.toContainText("Search returned no notices");
 });
 
 test("CSV import preserves purchase history", async ({ page }) => {

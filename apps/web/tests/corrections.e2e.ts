@@ -19,6 +19,10 @@ test("correct a checked model and renew local review before export", async ({ pa
   await row.getByLabel("I checked these identifiers against my receipt or product.").check();
   await row.getByRole("button", { name: "Save correction" }).click();
   await expect(page.getByText("Purchase corrected. Check my purchases to investigate the new revision.")).toBeVisible();
+  await page.goto(originalRun);
+  const priorCheck = page.getByRole("region", { name: "Recall check by purchase" });
+  await expect(priorCheck).toContainText("Model used · ZHX-PB22");
+  await expect(priorCheck).not.toContainText("ZHX-PB23");
   await page.goto(historical);
   await expect(page.getByRole("alert").filter({ hasText: "Purchase corrected" })).toBeVisible();
   await page.goto("/");

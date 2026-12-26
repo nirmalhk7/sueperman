@@ -42,9 +42,11 @@ test("Shared history needs separate consent and preserves other purchases", asyn
     expect(response.ok()).toBeTruthy();
     imported.push(await response.json());
   }
-  const run = await request.post(`${api}/api/runs`, { data: { mode: "demo",
+  const run = await request.post(`${api}/api/runs`, { data: { mode: "live", allow_recorded_fallback: false,
     purchase_ids: imported.flatMap(item => item.purchase_ids), idempotency_key: "deletion-shared-browser" } });
   expect(run.ok()).toBeTruthy();
+  const runUrl = `${api}/api/runs/${(await run.json()).run_id}`;
+  await expect.poll(async () => (await (await request.get(runUrl)).json()).recall_checks?.length).toBe(2);
   await page.goto("/");
   const target = page.getByTestId("purchase-row").filter({ hasText: "Remove shared" });
   await target.getByRole("button", { name: "Delete purchase", exact: true }).click();
@@ -55,4 +57,5 @@ test("Shared history needs separate consent and preserves other purchases", asyn
   await target.getByRole("button", { name: "Delete permanently" }).click();
   await expect(target).toHaveCount(0);
   await expect(page.getByTestId("purchase-row").filter({ hasText: "Keep shared" })).toHaveCount(1);
+  expect((await request.get(runUrl)).status()).toBe(404);
 });
