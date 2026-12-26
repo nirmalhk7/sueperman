@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { API, api, post, type Collaboration, type TeamDraft, type TeamEvent } from "@/lib/api";
+import { API, api, isRetryableReadError, post, type Collaboration, type TeamDraft, type TeamEvent } from "@/lib/api";
 import { CaseHistoryPanel } from "@/components/case-history";
 import { RemedyDraft } from "@/components/remedy-draft";
 import { caseStatusLabel, opportunityLabel, readableLabel } from "@/lib/labels";
@@ -46,9 +46,12 @@ export function TeamBoard({ id }: { id: string }) {
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   useEffect(() => {
     let mounted = true;
+    let runLoaded = false;
+    let initialFailures = 0;
     let timer: ReturnType<typeof setTimeout>;
     const started = Date.now();
     async function poll() {
@@ -57,10 +60,21 @@ export function TeamBoard({ id }: { id: string }) {
           api<Collaboration>(`/collaborations/${id}`), api<TeamEvent[]>(`/collaborations/${id}/events`),
         ]);
         if (!mounted) return;
+        runLoaded = true;
         setRun(data); setEvents(timeline);
-        if (active.includes(data.status) && Date.now() - started < 95000) timer = setTimeout(poll, 800);
-        else if (active.includes(data.status)) setError("Run exceeded expected time. Refresh for partial results.");
-      } catch (err) { if (mounted) setError((err as Error).message); }
+        setPollError("");
+        if (active.includes(data.status)) {
+          if (Date.now() - started < 95000) timer = setTimeout(poll, 800);
+          else setPollError("Run exceeded expected time. Refresh for partial results.");
+        }
+      } catch (err) {
+        if (!mounted) return;
+        setPollError((err as Error).message);
+        if (!runLoaded) initialFailures += 1;
+        if ((runLoaded || initialFailures < 3) && isRetryableReadError(err) && Date.now() - started < 95000) {
+          timer = setTimeout(poll, 800);
+        }
+      }
     }
     void poll();
     return () => { mounted = false; clearTimeout(timer); };
@@ -76,7 +90,8 @@ export function TeamBoard({ id }: { id: string }) {
       if (current) setRun(current);
     } finally { setBusy(false); }
   }
-  if (!run) return <><h1>Agent team case</h1><p role={error ? "alert" : "status"}>{error || "Loading case…"}</p></>;
+  const visibleError = error || pollError;
+  if (!run) return <><h1>Agent team case</h1><p role={visibleError ? "alert" : "status"}>{visibleError || "Loading case…"}</p></>;
   if (run.demo || run.mode !== "live") return <section className="panel"><h1>Investigation unavailable</h1><p>Start a new investigation from your imported purchases.</p><Link href="/">My purchases</Link></section>;
   const current = run.current && run.revision === run.current_revision;
   const recordedTools = sponsorTools.filter(({ id }) => run.live_sponsor_proof?.includes(id));
@@ -94,7 +109,7 @@ export function TeamBoard({ id }: { id: string }) {
           : w
       }</p>)}
       {run.status === "partial" && current && <p>Choose <a href="#case-next-action">Review current sources</a> to try again, or use <Link href="/#purchases">Check my purchases</Link> for a standard check.</p>}
-      {error && <p className="error" role="alert">{error}</p>}
+      {visibleError && <p className="error" role="alert">{visibleError}</p>}
     </section>
     <div className="case-workbench section">
       <section className="case-finding"><h2>Finding</h2><span className="role-credit">Scout / source research</span><p>{run.board.finding || "No completed finding."}</p></section>

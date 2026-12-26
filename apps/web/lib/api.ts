@@ -1,9 +1,18 @@
 export const API =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
 export class ApiError extends Error {
-  constructor(message: string, readonly details: { code?: string; reimport_token?: string }) {
+  constructor(
+    message: string,
+    readonly details: { code?: string; reimport_token?: string },
+    readonly status = 0,
+  ) {
     super(message);
   }
+}
+export function isRetryableReadError(error: unknown): boolean {
+  return error instanceof ApiError
+    ? [408, 429].includes(error.status) || error.status >= 500
+    : error instanceof TypeError;
 }
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API}/api${path}`, {
@@ -12,7 +21,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new ApiError(body.message || "Service unavailable. Please retry.", body);
+    throw new ApiError(body.message || "Service unavailable. Please retry.", body, response.status);
   }
   return response.json();
 }

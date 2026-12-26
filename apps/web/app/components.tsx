@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   api,
   ApiError,
+  isRetryableReadError,
   post,
   type Audit,
   type DiwaliMessage,
@@ -68,6 +69,8 @@ export function RunResults({ id }: { id: string }) {
   const [timelineError, setTimelineError] = useState("");
   useEffect(() => {
     let active = true;
+    let runLoaded = false;
+    let initialFailures = 0;
     let timer: ReturnType<typeof setTimeout>;
     const started = Date.now();
     async function poll() {
@@ -77,6 +80,7 @@ export function RunResults({ id }: { id: string }) {
           api<Audit[]>(`/runs/${id}/events`),
         ]);
         if (!active) return;
+        runLoaded = true;
         setRun(r);
         setEvents(e);
         if (r.collaboration_mode && r.collaboration_mode !== "deterministic") {
@@ -87,17 +91,25 @@ export function RunResults({ id }: { id: string }) {
             if (active) setTimelineError((err as Error).message);
           }
         }
-        if (["completed", "partial", "failed"].includes(r.status)) {
+        if (!active) return;
+        const completed = ["completed", "partial", "failed"].includes(r.status);
+        if (completed) {
           const o = await api<Opportunity[]>(`/opportunities?run_id=${id}`);
-          if (active) setItems(o);
-        } else if (Date.now() - started < 95000) {
-          timer = setTimeout(poll, 800);
-        } else
-          setError(
-            "Run exceeded expected time. Refresh to inspect partial results.",
-          );
+          if (!active) return;
+          setItems(o);
+        }
+        setError("");
+        if (!completed) {
+          if (Date.now() - started < 95000) timer = setTimeout(poll, 800);
+          else setError("Run exceeded expected time. Refresh to inspect partial results.");
+        }
       } catch (err) {
-        if (active) setError((err as Error).message);
+        if (!active) return;
+        setError((err as Error).message);
+        if (!runLoaded) initialFailures += 1;
+        if ((runLoaded || initialFailures < 3) && isRetryableReadError(err) && Date.now() - started < 95000) {
+          timer = setTimeout(poll, 800);
+        }
       }
     }
     void poll();
