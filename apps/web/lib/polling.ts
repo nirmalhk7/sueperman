@@ -7,6 +7,10 @@ type PollOptions = {
   timeout: () => void;
 };
 
+function canRetry(error: unknown, loaded: boolean, failures: number) {
+  return isRetryableReadError(error) && (loaded || failures < 3);
+}
+
 export function startPolling(options: PollOptions) {
   const controller = new AbortController();
   const isActive = () => !controller.signal.aborted;
@@ -34,7 +38,7 @@ export function startPolling(options: PollOptions) {
       if (!isActive()) return;
       options.reportError(error);
       failures++;
-      if (!isRetryableReadError(error) || (!loaded && failures >= 3)) return stop();
+      if (!canRetry(error, loaded, failures)) return stop();
     }
     timer = setTimeout(() => void poll(), 800);
   }
