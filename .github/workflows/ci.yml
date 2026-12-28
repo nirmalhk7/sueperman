@@ -30,11 +30,12 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.6"
-      - name: Install locked dependencies and Chromium
+      - name: Install locked dependencies, Chromium and FFmpeg
         run: |
           uv sync --project services/api --python 3.12 --locked
           pnpm --dir apps/web install --frozen-lockfile
           pnpm --dir apps/web exec playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - run: make lint
       - run: make typecheck
       # The pytest harness builds the web app and runs Playwright against disposable fixture servers.
