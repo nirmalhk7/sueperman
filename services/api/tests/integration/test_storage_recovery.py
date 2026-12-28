@@ -197,6 +197,7 @@ def test_nonprivate_or_symlink_backup_locations_and_restore_companions_are_refus
     source, _client, _endpoint, _export = populated
     public = tmp_path / "public-backups"
     public.mkdir(mode=0o755)
+    public.chmod(0o755)  # Ensure the fixture is nonprivate regardless of the process umask.
     assert cli("backup", "--database", source, "--directory", public).returncode == 2
     link = tmp_path / "linked-backups"
     link.symlink_to(public, target_is_directory=True)

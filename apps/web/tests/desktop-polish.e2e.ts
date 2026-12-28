@@ -82,6 +82,36 @@ test("case reads as a decision with evidence history and a structured draft", as
   await expect(page.getByRole("button", { name: "Export Markdown" })).toBeDisabled();
 });
 
+test("open case history follows the current revision while the team is working", async ({ page }) => {
+  const id = "history-refresh";
+  let revision = 1;
+  await page.route(`**/api/collaborations/${id}`, route => route.fulfill({ json: {
+    id, case_id: id, product_ids: ["example"], revision, current_revision: revision,
+    current: true, status: revision === 1 ? "investigating" : "ready_for_review",
+    mode: "live", warnings: [], live_sponsor_proof: [], board: {}, evidence: [],
+  } }));
+  await page.route(`**/api/collaborations/${id}/events`, route => route.fulfill({ json: [] }));
+  await page.route(`**/api/collaborations/${id}/history`, route => route.fulfill({ json: {
+    revisions: Array.from({ length: revision }, (_, index) => ({
+      revision: index + 1, created_at: "2026-01-01T00:00:00Z",
+    })),
+    snapshots: revision === 1 ? [] : [{
+      source_id: "26-792", publisher: "CPSC", url: "https://www.cpsc.gov/Recalls",
+      fetched_at: "2026-01-01T00:00:00Z", content_sha256: "fixture",
+      excerpt: "Controlled official recall evidence.", mode: "live",
+    }],
+  } }));
+
+  await page.goto(`/collaborations/${id}`);
+  await page.getByText("Inspect revision and evidence history", { exact: true }).click();
+  await expect(page.getByText(/Revision 1 \(current\)/)).toBeVisible();
+
+  revision = 2;
+  await expect(page.getByTestId("case-status")).toHaveText("Ready for review");
+  await expect(page.getByText(/Revision 2 \(current\)/)).toBeVisible();
+  await expect(page.getByText("Controlled official recall evidence.")).toBeVisible();
+});
+
 test("team case recovers from a transient error on the first poll", async ({ page }) => {
   const id = "poll-recovery";
   let polls = 0;
@@ -117,4 +147,37 @@ test("ordinary check recovers when its completed results are temporarily unavail
   await expect(page.getByText("This check found no opportunities.")).toBeVisible();
   await expect(page.getByRole("alert").filter({ hasText: "Temporary fixture outage" })).toHaveCount(0);
   expect(resultsRequests).toBe(2);
+});
+
+test("a completed check shows results even when the activity feed is unavailable", async ({ page }) => {
+  const id = "activity-outage";
+  await page.route(`**/api/runs/${id}`, route => route.fulfill({ json: {
+    run_id: id, status: "completed", mode: "live", provider_modes: {}, warnings: [], summary: {},
+  } }));
+  await page.route(`**/api/runs/${id}/events`, route =>
+    route.fulfill({ status: 503, json: { message: "Activity unavailable" } }));
+  await page.route(`**/api/opportunities?run_id=${id}`, route => route.fulfill({ json: [] }));
+  await page.goto(`/runs/${id}`);
+  await expect(page.getByRole("alert").filter({ hasText: "Activity unavailable" })).toBeVisible();
+  await expect(page.getByText("This check found no opportunities.")).toBeVisible();
+});
+
+test("a team case picks up the final event committed with its terminal status", async ({ page }) => {
+  const id = "final-event";
+  let committed = false;
+  await page.route(`**/api/collaborations/${id}`, async route => {
+    await new Promise(resolve => setTimeout(resolve, 150));
+    committed = true;
+    await route.fulfill({ json: {
+      id, case_id: id, product_ids: ["example"], revision: 1, current_revision: 1,
+      current: true, status: "partial", mode: "live", warnings: [], board: {}, evidence: [],
+    } });
+  });
+  await page.route(`**/api/collaborations/${id}/events`, route => route.fulfill({ json: committed ? [{
+    id: "event1", sender: "controller", recipient: "controller", kind: "failure",
+    status: "partial", source_refs: [],
+  }] : [] }));
+  await page.goto(`/collaborations/${id}`);
+  await expect(page.getByTestId("case-status")).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: /failure/i })).toBeVisible();
 });
