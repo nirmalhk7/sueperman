@@ -3,19 +3,23 @@
 import { useEffect, useState } from "react";
 import { api, type CaseHistory } from "@/lib/api";
 
-export function CaseHistoryPanel({ id, currentRevision }: { id: string; currentRevision: number }) {
+type HistoryProps = { id: string; currentRevision: number };
+
+export function CaseHistoryPanel(props: HistoryProps) {
+  return <RevisionHistory key={`${props.id}:${props.currentRevision}`} {...props} />;
+}
+
+function RevisionHistory({ id, currentRevision }: HistoryProps) {
   const [history, setHistory] = useState<CaseHistory | null>(null);
   const [error, setError] = useState(false);
 
   useEffect(() => {
     const request = new AbortController();
-    setHistory(null);
-    setError(false);
     void api<CaseHistory>(`/collaborations/${id}/history`, { signal: request.signal })
       .then(data => { if (!request.signal.aborted) setHistory(data); })
       .catch(() => { if (!request.signal.aborted) setError(true); });
     return () => request.abort();
-  }, [id, currentRevision]);
+  }, [id]);
 
   if (error) return <p role="alert">Couldn’t load case history. Close and reopen this section to try again.</p>;
   if (!history) return <p role="status">Loading case history…</p>;

@@ -9,7 +9,7 @@
     "start": "next start --hostname 127.0.0.1",
     "test": "node --import tsx --test tests/*.test.ts",
     "e2e": "playwright test",
-    "lint": "eslint app lib tests",
+    "lint": "eslint app components lib tests",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
