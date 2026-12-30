@@ -1,8 +1,9 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { API, api, post, type Collaboration, type TeamDraft, type TeamEvent } from "@/lib/api";
+import { API, api, post, type Collaboration, type TeamDraft } from "@/lib/api";
+import { useTeamPoll } from "@/lib/use-team-poll";
 import { CaseHistoryPanel } from "@/components/case-history";
 import { RemedyDraft } from "@/components/remedy-draft";
 import { caseStatusLabel, opportunityLabel, readableLabel } from "@/lib/labels";
@@ -38,8 +39,7 @@ const sponsorTools = [
 
 export function TeamBoard({ id }: { id: string }) {
   const router = useRouter();
-  const [run, setRun] = useState<Collaboration | null>(null);
-  const [events, setEvents] = useState<TeamEvent[]>([]);
+  const { run, setRun, events, pollError } = useTeamPoll(id);
   const [draft, setDraft] = useState<TeamDraft | null>(null);
   const [answer, setAnswer] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -47,24 +47,6 @@ export function TeamBoard({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
-  useEffect(() => {
-    let mounted = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const started = Date.now();
-    async function poll() {
-      try {
-        const [data, timeline] = await Promise.all([
-          api<Collaboration>(`/collaborations/${id}`), api<TeamEvent[]>(`/collaborations/${id}/events`),
-        ]);
-        if (!mounted) return;
-        setRun(data); setEvents(timeline);
-        if (active.includes(data.status) && Date.now() - started < 95000) timer = setTimeout(poll, 800);
-        else if (active.includes(data.status)) setError("Run exceeded expected time. Refresh for partial results.");
-      } catch (err) { if (mounted) setError((err as Error).message); }
-    }
-    void poll();
-    return () => { mounted = false; clearTimeout(timer); };
-  }, [id]);
 
   async function act(operation: () => Promise<void>) {
     setBusy(true); setError("");
@@ -76,7 +58,8 @@ export function TeamBoard({ id }: { id: string }) {
       if (current) setRun(current);
     } finally { setBusy(false); }
   }
-  if (!run) return <><h1>Agent team case</h1><p role={error ? "alert" : "status"}>{error || "Loading case…"}</p></>;
+  const visibleError = error || pollError;
+  if (!run) return <><h1>Agent team case</h1><p role={visibleError ? "alert" : "status"}>{visibleError || "Loading case…"}</p></>;
   if (run.demo || run.mode !== "live") return <section className="panel"><h1>Investigation unavailable</h1><p>Start a new investigation from your imported purchases.</p><Link href="/">My purchases</Link></section>;
   const current = run.current && run.revision === run.current_revision;
   const recordedTools = sponsorTools.filter(({ id }) => run.live_sponsor_proof?.includes(id));
@@ -94,7 +77,7 @@ export function TeamBoard({ id }: { id: string }) {
           : w
       }</p>)}
       {run.status === "partial" && current && <p>Choose <a href="#case-next-action">Review current sources</a> to try again, or use <Link href="/#purchases">Check my purchases</Link> for a standard check.</p>}
-      {error && <p className="error" role="alert">{error}</p>}
+      {visibleError && <p className="error" role="alert">{visibleError}</p>}
     </section>
     <div className="case-workbench section">
       <section className="case-finding"><h2>Finding</h2><span className="role-credit">Scout / source research</span><p>{run.board.finding || "No completed finding."}</p></section>

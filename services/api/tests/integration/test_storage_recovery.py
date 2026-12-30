@@ -197,6 +197,7 @@ def test_nonprivate_or_symlink_backup_locations_and_restore_companions_are_refus
     source, _client, _endpoint, _export = populated
     public = tmp_path / "public-backups"
     public.mkdir(mode=0o755)
+    public.chmod(0o755)  # Ensure the fixture is nonprivate regardless of the process umask.
     assert cli("backup", "--database", source, "--directory", public).returncode == 2
     link = tmp_path / "linked-backups"
     link.symlink_to(public, target_is_directory=True)
@@ -253,7 +254,7 @@ def test_backup_deadline_does_not_publish_partial_snapshot(populated, tmp_path):
 
 
 def test_schedule_process_restart_does_not_duplicate_daily_backup(populated, tmp_path):
-    import time
+    import select
     source, _client, _endpoint, _export = populated
     directory = tmp_path / "backups"
     command = [sys.executable, "-m", "app.storage", "schedule", "--database", str(source),
@@ -263,13 +264,10 @@ def test_schedule_process_restart_does_not_duplicate_daily_backup(populated, tmp
         process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
         try:
-            deadline = time.monotonic() + 10
-            while not list(directory.glob("snapshot-*")):
-                assert process.poll() is None
-                assert time.monotonic() < deadline
-                time.sleep(0.05)
-            if attempt == 1:
-                time.sleep(1.25)
+            ready, _, _ = select.select([process.stdout], [], [], 10)
+            assert ready, "Scheduler did not finish its first cycle"
+            cycle_result = json.loads(process.stdout.readline())
+            assert cycle_result["state"] == ("created" if attempt == 0 else "not_due")
         finally:
             process.terminate()
             stdout, stderr = process.communicate(timeout=5)

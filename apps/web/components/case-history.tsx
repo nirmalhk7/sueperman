@@ -3,14 +3,20 @@
 import { useEffect, useState } from "react";
 import { api, type CaseHistory } from "@/lib/api";
 
-export function CaseHistoryPanel({ id, currentRevision }: { id: string; currentRevision: number }) {
+type HistoryProps = { id: string; currentRevision: number };
+
+export function CaseHistoryPanel(props: HistoryProps) {
+  return <RevisionHistory key={`${props.id}:${props.currentRevision}`} {...props} />;
+}
+
+function RevisionHistory({ id, currentRevision }: HistoryProps) {
   const [history, setHistory] = useState<CaseHistory | null>(null);
   const [error, setError] = useState(false);
 
   useEffect(() => {
     const request = new AbortController();
     void api<CaseHistory>(`/collaborations/${id}/history`, { signal: request.signal })
-      .then(setHistory)
+      .then(data => { if (!request.signal.aborted) setHistory(data); })
       .catch(() => { if (!request.signal.aborted) setError(true); });
     return () => request.abort();
   }, [id]);

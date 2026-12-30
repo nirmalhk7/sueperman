@@ -1,11 +1,27 @@
 """Catch missing real-case persistence, approval bypass and stale-deadline export."""
 
+from datetime import date
 from pathlib import Path
 
+import pytest
 import respx
 from fastapi.testclient import TestClient
 
 FIXTURES = Path(__file__).parents[1] / "fixtures/settlement"
+
+
+@pytest.fixture(autouse=True)
+def settlement_date(monkeypatch):
+    from app.agent import orchestrator
+    from app.api import claims
+
+    class FixtureDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 11, 13)
+
+    monkeypatch.setattr(orchestrator, "date", FixtureDate)
+    monkeypatch.setattr(claims, "date", FixtureDate)
 
 
 def test_live_verified_case_prepares_uncertain_draft_and_exports_locally(tmp_path, monkeypatch):

@@ -1,0 +1,44 @@
+name: Offline checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      P1_LIVE_E2E: "0"
+      DIWALI_LIVE_AUTHORIZED: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/web/package.json
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.6"
+      - name: Install locked dependencies, Chromium and FFmpeg
+        run: |
+          uv sync --project services/api --python 3.12 --locked
+          pnpm --dir apps/web install --frozen-lockfile
+          pnpm --dir apps/web exec playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: make lint
+      - run: make typecheck
+      # The pytest harness builds the web app and runs Playwright against disposable fixture servers.
+      - name: Run API, web and isolated browser tests
+        run: make test
+      - run: make build

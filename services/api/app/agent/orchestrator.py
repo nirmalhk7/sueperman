@@ -616,7 +616,7 @@ async def execute(factory, run_id, settings):
         }
         if checks is not None:
             run.payload = run.payload | {"recall_checks": list(checks)}
-        session.commit()
+        # Publish the terminal status with its final activity event.
         event(session, run, Stage.COMPLETED, outcome=run.status)
         if warnings:
             record_failure(settings.sentry_dsn, run.id)
