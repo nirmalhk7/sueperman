@@ -566,7 +566,7 @@ async def execute(factory, run_id, settings):
             "opportunities": ids,
             "completed_at": now(),
         }
-        session.commit()
+        # Publish the terminal status with its final activity event.
         event(session, run, Stage.COMPLETED, outcome=run.status)
         if warnings:
             record_failure(settings.sentry_dsn, run.id)
