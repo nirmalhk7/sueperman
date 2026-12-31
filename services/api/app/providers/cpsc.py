@@ -123,9 +123,14 @@ class CPSCRecallSource:
                     "The power banks are black with yellow cables. The brand name “NEWDERY” is engraved on "
                     "the front and the model number “ZHX-PB22” is printed on the back."
                 )
+                expected_title = (
+                    "NEWDERY Power Banks Recalled Due to Fire and Burn Hazards; "
+                    "Risk of Serious Injury; Sold on Amazon"
+                )
+                verified_scope = supported and (row["Title"], description) == (expected_title, expected_description)
                 conditions = (
                     []
-                    if supported and description == expected_description
+                    if verified_scope
                     else [
                         Condition(
                             name="unsupported_source_conditions",
@@ -151,7 +156,7 @@ class CPSCRecallSource:
                         title=row["Title"],
                         brand="NEWDERY" if supported else "",
                         family="power bank" if supported else "",
-                        models=["ZHX-PB22"] if supported else [],
+                        models=["ZHX-PB22"] if verified_scope else [],
                         official_url=url,
                         fetched_at=fetched_at,
                         publisher="U.S. Consumer Product Safety Commission",
