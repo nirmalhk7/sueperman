@@ -3,11 +3,13 @@ import hashlib
 import json
 from datetime import date
 from time import monotonic
+from typing import TypedDict, Unpack
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from app import jobs
+from app.agent.recall_checks import RecallProgress
 from app.agent.states import Stage
 from app.claims.compose import compose, compose_settlement
 from app.config import ROOT
@@ -30,16 +32,21 @@ from app.providers.errors import ProviderUnavailable
 from app.providers.openai import OpenAIDecisionRouter
 from app.providers.settlement import VerifiedSettlementSource
 from app.providers.systemone import RulesRouter
-from app.schemas import ProductInput, PurchaseRecallCheck, RecallComparison, SettlementRecord
+from app.schemas import ProductInput, SettlementRecord
 from app.telemetry import record_failure
 
 
-def event(
-    session, run, stage, outcome="ok", refs=None, provider="rules", entity_id=None,
-    duration_ms=None, *, recall_check_checkpoint=None,
-):
-    seq = len(session.scalars(select(AuditEvent).where(AuditEvent.run_id == run.id)).all()) + 1
-    checkpoint = {"recall_check_checkpoint": recall_check_checkpoint} if recall_check_checkpoint else {}
+class EventMetadata(TypedDict, total=False):
+    refs: list[str]
+    provider: str
+    entity_id: str
+    duration_ms: int
+    recall_check_checkpoint: dict | None
+
+
+def event(session, run, stage, outcome="ok", **metadata: Unpack[EventMetadata]):
+    seq = session.scalar(select(func.count()).select_from(AuditEvent).where(AuditEvent.run_id == run.id)) + 1
+    checkpoint = metadata.get("recall_check_checkpoint")
     session.add(
         AuditEvent(
             run_id=run.id,
@@ -51,12 +58,12 @@ def event(
                 "action": str(stage).lower(),
                 "outcome": outcome,
                 "timestamp": now(),
-                "duration_ms": duration_ms,
-                "provider": provider,
-                "source_refs": refs or [],
-                "entity_id": entity_id,
+                "duration_ms": metadata.get("duration_ms"),
+                "provider": metadata.get("provider", "rules"),
+                "source_refs": metadata.get("refs", []),
+                "entity_id": metadata.get("entity_id"),
                 "redacted_details": {},
-                **checkpoint,
+                **({"recall_check_checkpoint": checkpoint} if checkpoint else {}),
             },
         )
     )
@@ -364,6 +371,45 @@ def invalidate_settlements(session, product_id):
     return ids
 
 
+class _RecallSearch:
+    """Keep one provider per run, including any permitted switch to recorded data."""
+
+    def __init__(self, run, settings, modes, warnings):
+        self.modes = modes
+        self.warnings = warnings
+        self.recorded_allowed = settings.demo_mode and run.payload.get("allow_recorded_fallback", True)
+        self.source: FixtureRecallSource | CPSCRecallSource
+        if run.payload["mode"] != "live":
+            modes["recall"] = "replay"
+            self.source = FixtureRecallSource()
+        elif settings.cpsc_live_enabled:
+            modes["recall"] = "cpsc"
+            self.source = CPSCRecallSource(reviewed_notices=settings.p1_enabled)
+        elif self.recorded_allowed:
+            self._fallback()
+        else:
+            raise ProviderUnavailable("Live recall provider disabled")
+
+    def _fallback(self):
+        self.warnings.append("LIVE PROVIDER UNAVAILABLE — DEMO DATA")
+        self.modes["recall"] = "replay_fallback"
+        self.source = FixtureRecallSource()
+
+    async def search(self, product, product_id, progress):
+        try:
+            records = await self.source.search(product)
+        except ProviderUnavailable:
+            if not self.recorded_allowed:
+                progress.unavailable(product_id)
+                raise
+            self._fallback()
+            records = await self.source.search(product)
+        truncated = getattr(self.source, "truncated", False)
+        if truncated:
+            self.warnings.append("CPSC returned more than 10 notices for a search. The check reviews up to 10.")
+        return records, truncated
+
+
 @jobs.durable(AgentRun)
 async def execute(factory, run_id, settings):
     with factory() as session:
@@ -372,33 +418,15 @@ async def execute(factory, run_id, settings):
             return
         run.status = "running"
         session.commit()
-        ids, warnings = [], []
-        modes = {"receipt": "csv", "recall": "replay", "research": "disabled", "decision": "rules"}
+        ids: list[str] = []
+        warnings: list[str] = []
         products = session.scalars(
             select(Product).where(Product.purchase_id.in_(run.payload["purchase_ids"]), Product.payload["superseded"].as_boolean().is_not(True))
         ).all()
         live = run.payload["mode"] == "live"
-        checks = None
-        if live and not run.payload.get("allow_recorded_fallback", True):
-            checks = []
-            for entity in products:
-                facts = entity.payload["product"]
-                checks.append(PurchaseRecallCheck(
-                    product_id=entity.id,
-                    product_name=facts["product_name"],
-                    model_number=facts.get("model_number"),
-                    purchased_at=facts.get("date_purchased"),
-                    merchant=facts.get("merchant"),
-                    order_reference_redacted=facts.get("order_reference_redacted"),
-                    search_term=facts.get("brand") or facts["product_name"],
-                    status="not_completed" if settings.cpsc_live_enabled else "source_unavailable",
-                ).model_dump(mode="json"))
-            run.payload = run.payload | {"recall_checks": list(checks)}
+        modes = {"receipt": "csv", "recall": "unavailable", "research": "disabled", "decision": "rules"}
+        progress = RecallProgress(run, products, settings.cpsc_live_enabled)
         event(session, run, Stage.RECEIVED)
-        recorded_allowed = settings.demo_mode and run.payload.get("allow_recorded_fallback", True)
-        if live and not recorded_allowed:
-            modes["recall"] = "unavailable"
-        source: FixtureRecallSource | CPSCRecallSource = FixtureRecallSource()
         research_cache: dict[str, ResearchEvidence | None] = {}
         settlements = VerifiedSettlementSource()
         model_calls = 0
@@ -411,50 +439,23 @@ async def execute(factory, run_id, settings):
             async with asyncio.timeout(90):
                 event(session, run, Stage.PARSED)
                 event(session, run, Stage.PRODUCT_NORMALIZED)
-                if live:
-                    if settings.cpsc_live_enabled:
-                        source = CPSCRecallSource(reviewed_notices=settings.p1_enabled)
-                        modes["recall"] = "cpsc"
-                    elif recorded_allowed:
-                        warnings.append("LIVE PROVIDER UNAVAILABLE — DEMO DATA")
-                        modes["recall"] = "replay_fallback"
-                    else:
-                        raise ProviderUnavailable("Live recall provider disabled")
-                for index, entity in enumerate(products):
+                lookup = _RecallSearch(run, settings, modes, warnings)
+                for entity in products:
                     product = ProductInput(**entity.payload["product"])
                     started = monotonic()
-                    try:
-                        records = await source.search(product)
-                    except ProviderUnavailable:
-                        if not recorded_allowed:
-                            if checks is not None:
-                                checks[index] = checks[index] | {"status": "source_unavailable"}
-                            raise
-                        source = FixtureRecallSource()
-                        modes["recall"] = "replay_fallback"
-                        warnings.append("LIVE PROVIDER UNAVAILABLE — DEMO DATA")
-                        records = await source.search(product)
-                    truncated = getattr(source, "truncated", False)
-                    if truncated:
-                        warnings.append(
-                            "CPSC returned more than 10 notices for a search. The check reviews up to 10."
-                        )
-                    compared_status = "limited" if truncated else "compared"
-                    checkpoint = None
-                    if checks is not None and not records:
-                        checks[index] = checks[index] | {"status": compared_status}
-                        checkpoint = {"product_id": entity.id, "status": compared_status}
+                    records, truncated = await lookup.search(product, entity.id, progress)
+                    checkpoint = None if records else progress.complete(entity.id, truncated, [])
                     event(
                         session,
                         run,
                         Stage.CANDIDATES_FOUND,
                         refs=[r.reference for r in records],
-                        provider=source.provider_name,
+                        provider=lookup.source.provider_name,
                         entity_id=entity.id,
                         duration_ms=round((monotonic() - started) * 1000),
                         recall_check_checkpoint=checkpoint,
                     )
-                    comparisons: list[RecallComparison] = []
+                    comparisons: list[dict] = []
                     candidates = records[:10]
                     for notice_index, recall in enumerate(candidates, start=1):
                         result = match_recall(product, recall)
@@ -463,7 +464,7 @@ async def execute(factory, run_id, settings):
                             run,
                             Stage.SOURCES_VERIFIED,
                             refs=[recall.official_url],
-                            provider=source.provider_name,
+                            provider=lookup.source.provider_name,
                             entity_id=entity.id,
                         )
                         if (
@@ -522,18 +523,9 @@ async def execute(factory, run_id, settings):
                                 warnings.append("Bright Data unavailable — official CPSC facts retained")
                         opp = persist_recall(session, entity, product, recall, result, decision, research)
                         ids.append(opp.id)
-                        checkpoint = None
-                        if checks is not None:
-                            comparisons.append(RecallComparison(
-                                opportunity_id=opp.id, notice=recall.reference, status=opp.payload["status"],
-                            ))
-                            if notice_index == len(candidates):
-                                checkpoint = {
-                                    "product_id": entity.id,
-                                    "status": compared_status,
-                                    "comparisons": [comparison.model_dump(mode="json") for comparison in comparisons],
-                                }
-                                checks[index] = checks[index] | checkpoint
+                        checkpoint = progress.record(
+                            opp, recall.reference, comparisons, truncated, last=notice_index == len(candidates),
+                        )
                         event(
                             session,
                             run,
@@ -595,7 +587,7 @@ async def execute(factory, run_id, settings):
         summary = {
             "products_scanned": len(products),
             "candidates": len(ids),
-            "verified_matches": sum(o.payload["status"] == "verified_match" for o in opportunities),
+            "verified_matches": len(valid_ids),
             "rejected": sum(o.payload["status"] == "rejected" for o in opportunities),
             "needs_review": sum(o.payload["status"] == "needs_review" for o in opportunities),
             "simulated_settlements": sum(o.payload["simulated"] for o in opportunities),
@@ -603,10 +595,9 @@ async def execute(factory, run_id, settings):
                 session.scalars(select(ClaimPacket).where(ClaimPacket.opportunity_id.in_(valid_ids))).all()
             ),
         }
-        recall_progress = checks is not None and any(
-            check["status"] in {"compared", "limited"} for check in checks
-        )
-        run.status = "partial" if warnings and (ids or recall_progress) else "failed" if warnings else "completed"
+        run.status = "completed"
+        if warnings:
+            run.status = "partial" if ids or progress.has_results() else "failed"
         run.payload = run.payload | {
             "summary": summary,
             "warnings": list(dict.fromkeys(warnings)),
@@ -614,8 +605,7 @@ async def execute(factory, run_id, settings):
             "opportunities": ids,
             "completed_at": now(),
         }
-        if checks is not None:
-            run.payload = run.payload | {"recall_checks": list(checks)}
+        progress.save(run)
         # Publish the terminal status with its final activity event.
         event(session, run, Stage.COMPLETED, outcome=run.status)
         if warnings:
