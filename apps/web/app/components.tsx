@@ -19,6 +19,7 @@ import { DiwaliAgentTimeline } from "@/components/diwali-agent-timeline";
 import { AgentWorkbench } from "@/components/agent-workbench";
 import { DeletePurchase } from "@/components/delete-purchase";
 import { IdentifierReview } from "@/components/identifier-review";
+import { PurchaseRecallChecks } from "@/components/purchase-recall-checks";
 
 export function Opportunities({ items, emptyMessage = "Run a check to see source-backed opportunities." }: { items: Opportunity[]; emptyMessage?: string }) {
   items = items.filter(item => !item.demo && !item.simulated && item.mode === "live");
@@ -104,10 +105,10 @@ export function RunResults({ id }: { id: string }) {
             {Object.keys(run.summary).length > 0 && (
               <div className="stats">
                 {[
-                  ["Products scanned", "products_scanned"],
+                  ["Products in batch", "products_scanned"],
                   ["Recall matched", "verified_matches"],
                   ["Needs information", "needs_review"],
-                  ["Not affected", "rejected"],
+                  ["Notices excluded", "rejected"],
                 ].map(([label, key]) => (
                   <div key={key}>
                     <strong>{run.summary[key] || 0}</strong>
@@ -117,11 +118,14 @@ export function RunResults({ id }: { id: string }) {
               </div>
             )}
           </section>
+          {!!run.recall_checks?.length && (
+            <PurchaseRecallChecks checks={run.recall_checks} checkedAt={run.completed_at ?? run.created_at} />
+          )}
           <DiwaliAgentTimeline run={run} messages={messages} error={timelineError} />
           <Opportunities items={items ?? []} emptyMessage={
             run.status === "failed" ? "This check didn’t produce results."
             : items === null ? "Results will appear here when the check finishes."
-            : run.status === "partial" ? "No opportunities were found in the evidence available for this check."
+            : run.status === "partial" ? "The opportunity list is incomplete. Review any saved comparisons or start a new check."
             : "This check found no opportunities."
           } />
           <section className="section" id="activity">

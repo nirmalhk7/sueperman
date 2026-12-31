@@ -17,6 +17,12 @@ from app.models import (
 from app.schemas import AuditResponse, RunRequest, RunResponse
 
 
+def _public_event(entry):
+    result = view(entry)
+    result.pop("recall_check_checkpoint", None)
+    return result
+
+
 def register(app, factory, settings, get):
     @app.post("/api/runs", response_model=RunResponse)
     def start(body: RunRequest, background: BackgroundTasks):
@@ -99,9 +105,5 @@ def register(app, factory, settings, get):
     def events(identifier: str):
         with factory() as s:
             get(s, AgentRun, identifier)
-            return [
-                view(e)
-                for e in s.scalars(
-                    select(AuditEvent).where(AuditEvent.run_id == identifier).order_by(AuditEvent.seq)
-                )
-            ]
+            rows = s.scalars(select(AuditEvent).where(AuditEvent.run_id == identifier).order_by(AuditEvent.seq))
+            return [_public_event(entry) for entry in rows]

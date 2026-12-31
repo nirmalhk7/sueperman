@@ -121,6 +121,8 @@ export interface Run {
   mode?: string;
   job?: { state: string; attempts: number; recoveries: number } | null;
   purchase_ids?: string[];
+  created_at?: string;
+  completed_at?: string;
   collaboration_mode?: "deterministic" | "local" | "band";
   actual_transport?: "deterministic" | "local" | "band";
   source_mode?: "live" | "recorded" | "fixture";
@@ -130,6 +132,18 @@ export interface Run {
   provider_modes: Record<string, string>;
   warnings: string[];
   opportunities: string[];
+  recall_checks?: PurchaseRecallCheck[] | null;
+}
+export interface PurchaseRecallCheck {
+  product_id: string;
+  product_name: string;
+  model_number: string | null;
+  purchased_at: string | null;
+  merchant: string | null;
+  order_reference_redacted: string | null;
+  search_term: string;
+  status: "not_completed" | "source_unavailable" | "limited" | "compared";
+  comparisons: { opportunity_id: string; notice: string; status: string }[];
 }
 export interface DiwaliMessage {
   seq: number;

@@ -6,6 +6,11 @@ test("Recovered investigation shows recovery and uncertain-outcome guidance", as
     const body = url.pathname === "/api/runs/recovery-case" ? {
       run_id: "recovery-case", status: "partial", summary: {}, provider_modes: {},
       warnings: ["Execution interrupted; external outcome may be unknown. Start a new run."],
+      recall_checks: [{
+        product_id: "saved", product_name: "Synthetic power bank", model_number: "TEST-1",
+        search_term: "Fixture", status: "compared",
+        comparisons: [{ opportunity_id: "saved-match", notice: "26-792", status: "verified_match" }],
+      }],
       opportunities: [], job: { state: "interrupted", attempts: 1, recoveries: 1 },
     } : [];
     await route.fulfill({ json: body });
@@ -15,6 +20,10 @@ test("Recovered investigation shows recovery and uncertain-outcome guidance", as
   await expect(page.getByText("Queued work recovered after restart.", { exact: true })).toBeVisible();
   await expect(page.getByText("Execution interrupted; external outcome may be unknown. Start a new run.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /approve|export/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Current evidence for 26-792" }))
+    .toHaveAttribute("href", "/opportunities/saved-match");
+  await expect(page.getByText("The opportunity list is incomplete.", { exact: false })).toBeVisible();
+  await expect(page.getByText(/No opportunities were found/)).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("interrupted-recovery.png"), fullPage: true });
 });
 const api = process.env.API_URL || "http://localhost:8000";

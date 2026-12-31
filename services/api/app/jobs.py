@@ -19,6 +19,7 @@ from uuid import uuid4
 from dotenv import dotenv_values
 from sqlalchemy import inspect, select
 
+from app.agent.recall_checks import restore_checks
 from app.config import ROOT
 from app.models import AgentRun, CollaborationRun
 
@@ -96,8 +97,10 @@ def public_job(run):
 def interrupt(session, run, reason, state="interrupted"):
     job = run.payload.get("job", {})
     run.status = "partial"
-    run.payload = run.payload | {"warnings": [*run.payload.get("warnings", []), reason],
+    payload = run.payload | {"warnings": [*run.payload.get("warnings", []), reason],
         "job": job | {"state": state, "finished_at": datetime.now(UTC).isoformat()}}
+    restore_checks(session, run, payload)
+    run.payload = payload
     if isinstance(run, AgentRun) and run.payload.get("collaboration_mode") in {"local", "band"}:
         from app.diwali.persistence import CaseRow, TaskRow
         if not inspect(session.connection()).has_table(CaseRow.__tablename__):
