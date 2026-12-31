@@ -6,6 +6,7 @@ Never loads provider keys. Removes only this process's Compose containers/volume
 import os
 import subprocess
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 
 import httpx
@@ -42,6 +43,36 @@ def wait_for(client, path):
     raise AssertionError(f"Container endpoint did not become healthy: {path}")
 
 
+class WorkspacePage(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.text = set()
+        self.sections = set()
+        self.inputs = []
+        self.feed(html)
+        self.close()
+
+    def handle_data(self, data):
+        self.text.add(data.strip())
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "section":
+            self.sections.add(attrs.get("id"))
+        elif tag == "input":
+            self.inputs.append(attrs)
+
+
+def check_workspace(html):
+    page = WorkspacePage(html)
+    assert "Sueperman" in page.text and "purchases" in page.sections, "Purchase workspace is missing"
+    assert "Uploaded purchase details are visible to other visitors." in page.text, "Shared privacy warning is missing"
+    upload, = [item for item in page.inputs if item.get("aria-label") == "Upload purchases or receipt"]
+    assert upload.get("type") == "file" and "disabled" not in upload, "Purchase upload must be an enabled file input"
+    formats = set(upload.get("accept", "").split(","))
+    assert {".csv", ".png", ".jpg", ".jpeg", ".pdf"} <= formats, "Purchase upload must accept CSV and receipt files"
+
+
 def main():
     try:
         compose("up", "--build", "--detach")
@@ -53,10 +84,7 @@ def main():
             assert all(
                 not p["enabled"] for p in health["providers"] if p["name"] != "csv"
             )
-            home = wait_for(client, "/").text
-            assert "Sueperman" in home
-            assert "SHARED WORKSPACE" in home and "Upload purchases or receipt" in home
-            assert "Uploaded purchase details are visible to other visitors." in home
+            check_workspace(wait_for(client, "/").text)
             seeded = client.post("/api/demo/reset")
             seeded.raise_for_status()
             started = client.post(
