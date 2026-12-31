@@ -108,7 +108,7 @@ export function RunResults({ id }: { id: string }) {
                   ["Products in batch", "products_scanned"],
                   ["Recall matched", "verified_matches"],
                   ["Needs information", "needs_review"],
-                  ["Not affected", "rejected"],
+                  ["Notices excluded", "rejected"],
                 ].map(([label, key]) => (
                   <div key={key}>
                     <strong>{run.summary[key] || 0}</strong>
@@ -125,7 +125,7 @@ export function RunResults({ id }: { id: string }) {
           <Opportunities items={items ?? []} emptyMessage={
             run.status === "failed" ? "This check didn’t produce results."
             : items === null ? "Results will appear here when the check finishes."
-            : run.status === "partial" ? "No opportunities were found in the evidence available for this check."
+            : run.status === "partial" ? "The opportunity list is incomplete. Review any saved comparisons or start a new check."
             : "This check found no opportunities."
           } />
           <section className="section" id="activity">
