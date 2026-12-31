@@ -18,6 +18,9 @@ test("imported purchases produce evidence-backed recall, safe export and visible
     timeout: 15000,
   });
   await expect(page.getByTestId("opportunity-card")).toHaveCount(3);
+  const totals = page.locator(".stats");
+  await expect(totals.locator("strong")).toHaveText(["3", "1", "1", "1"]);
+  await expect(totals.getByText("Products in batch")).toBeVisible();
   const checks = page.getByRole("region", { name: "Recall check by purchase" });
   await expect(checks).toContainText("3 of 3 purchase lookups completed without truncation.");
   await expect(checks.getByRole("listitem").filter({ hasText: "Model used · ZHX-PB22" }))
@@ -30,8 +33,15 @@ test("imported purchases produce evidence-backed recall, safe export and visible
     path: testInfo.outputPath("dashboard.png"),
     fullPage: true,
   });
+  const runUrl = page.url();
+  const exact = page.getByTestId("opportunity-card").filter({ hasText: "Recall matched" });
+  await exact.getByRole("link", { name: "Review details" }).click();
+  await expect(page.getByRole("heading", { name: "Recall matched — review details" })).toBeVisible();
+  const evidenceUrl = page.url();
+  await page.goto(runUrl);
   await checks.getByRole("listitem").filter({ hasText: "Model used · ZHX-PB22" })
     .getByRole("link", { name: "Current evidence for 26-792" }).click();
+  await expect(page).toHaveURL(evidenceUrl);
   await expect(
     page.getByRole("heading", { name: "Recall matched — review details" }),
   ).toBeVisible();

@@ -102,10 +102,10 @@ export function RunResults({ id }: { id: string }) {
             {(run.job?.recoveries ?? 0) > 0 && (
               <p className="notice">Queued work recovered after restart.</p>
             )}
-            {!run.recall_checks?.length && Object.keys(run.summary).length > 0 && (
+            {Object.keys(run.summary).length > 0 && (
               <div className="stats">
                 {[
-                  ["Products scanned", "products_scanned"],
+                  ["Products in batch", "products_scanned"],
                   ["Recall matched", "verified_matches"],
                   ["Needs information", "needs_review"],
                   ["Not affected", "rejected"],
